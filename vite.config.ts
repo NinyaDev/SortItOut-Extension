@@ -4,6 +4,8 @@ import tailwindcss from "@tailwindcss/vite"; // Import Tailwind CSS plugin
 import { resolve } from "path";
                                                                                                 
 export default defineConfig({
+  // The extension only needs public client IDs from its source and manifest.
+  envPrefix: [],
   plugins: [react(), tailwindcss()],                                                                          
   build: {      
     outDir: "dist",

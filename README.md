@@ -62,7 +62,7 @@
 
 | Feature | What it does |
 |---|---|
-| **Two-provider support** | Sign in with Gmail or Outlook (or both, with separate auth state per provider). |
+| **Two-provider support** | Use Gmail or Outlook on Chromium. Firefox and Zen currently support Outlook. |
 | **One-click unsubscribe** | Detects senders that support the standard `List-Unsubscribe` and `List-Unsubscribe-Post` headers (RFC 2369 / RFC 8058) and unsubscribes you with a single HTTPS POST. No redirect needed. |
 | **Swipe-to-trash** | Swipe a sender card to move every email from that sender into Trash in one action. |
 | **Three swipe modes** | Unsubscribe-only, trash-only, or both at the same time. |
@@ -83,7 +83,6 @@
 - **APIs:** Gmail API (`gmail.modify`), Microsoft Graph (`Mail.ReadWrite`)
 - **Auth:**
   - Gmail on Chromium: `chrome.identity.getAuthToken` (Chrome Extension OAuth client)
-  - Gmail on Firefox/Zen: `chrome.identity.launchWebAuthFlow` + PKCE (Web Application OAuth client)
   - Outlook on both: `chrome.identity.launchWebAuthFlow` + PKCE (Entra public client)
 
 ---
@@ -109,7 +108,7 @@ npm install
 npm run build
 ```
 
-This outputs the production bundle to `dist/`.
+This outputs the production bundle to `dist/`. The build requires no credentials.
 
 ### 4a. Load it in a Chromium browser (Chrome, Edge, Brave, Vivaldi)
 
@@ -134,7 +133,6 @@ Note: temporary add-ons are removed when you close the browser. For a persistent
 The published `manifest.json` and source code ship with the OAuth client IDs used by the live store builds. If you want to develop against your own Google or Microsoft tenants:
 
 - **Gmail (Chromium):** create an OAuth Client of type *Chrome Extension* in the [Google Cloud Console](https://console.cloud.google.com/apis/credentials), set its Application ID to your unpacked extension ID, and replace `client_id` in `public/manifest.json` (`oauth2.client_id`).
-- **Gmail (Firefox/Zen):** create a separate OAuth Client of type *Web Application*, add `chrome.identity.getRedirectURL()` (an `https://<hash>.extensions.allizom.org/` URL — get it from the extension's background console) as an Authorized Redirect URI, and replace `CLIENT_ID` in `src/logic/gmail-auth.ts`. Google's Web Application client type requires a client secret even with PKCE; put it in a gitignored `.env.local` file as `VITE_FIREFOX_GOOGLE_CLIENT_SECRET=...` and Vite will inject it at build time.
 - **Outlook (both):** register a public client in the [Azure Portal](https://portal.azure.com), add both `https://<chrome-extension-id>.chromiumapp.org/` (for Chromium) and the Firefox `extensions.allizom.org` URI as redirect URIs, and replace `CLIENT_ID` in `src/logic/outlook-auth.ts`.
 
 ---
@@ -147,14 +145,12 @@ The published `manifest.json` and source code ship with the OAuth client IDs use
 │   └── manifest.json   # MV3 manifest (permissions, OAuth, icons, gecko id)
 ├── src/
 │   ├── App.tsx         # Popup root, branches on browser for Gmail auth
-│   ├── background/     # Service worker: unsubscribe POST + Outlook/Gmail PKCE
+│   ├── background/     # Service worker: unsubscribe POST + Outlook sign-in
 │   ├── logic/          # Gmail / Outlook API calls, auth modules, scanners,
 │   │                   # parser, dismissed list
 │   └── ui/             # Swipeable card, list view, info / dismissed panels
 ├── popup.html
-├── vite.config.ts
-└── .env.local          # gitignored. Holds VITE_FIREFOX_GOOGLE_CLIENT_SECRET
-                        # for the Firefox Gmail OAuth flow.
+└── vite.config.ts
 ```
 
 ---

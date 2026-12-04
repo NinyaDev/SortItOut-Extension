@@ -17,6 +17,8 @@ type SwipeMode = "unsubscribe" | "unsubscribe-trash" | "trash";
 type ViewMode = "card" | "list";
 type Provider = "gmail" | "outlook";
 
+const supportsGmail = typeof chrome.identity.getAuthToken === "function";
+
 function App() {
     // Auth state - separate per provider so both can be signed in simultaneously
     const [gmailToken, setGmailToken] = useState<string | null>(null);
@@ -77,7 +79,6 @@ function App() {
         })
         .then((res) => {
             if (res.status === 401) {
-                // removeCachedAuthToken only exists on Chrome; Firefox refreshes via stored refresh token instead
                 if (typeof chrome.identity.removeCachedAuthToken === "function") {
                     chrome.identity.removeCachedAuthToken({ token: accessToken });
                 }
@@ -91,14 +92,14 @@ function App() {
     // On mount: check for cached tokens, restore last active provider, and restore results
     useEffect(() => {
         chrome.storage.local.get(
-            ["outlookToken", "outlookRefreshToken", "outlookEmail", "lastProvider", "gmailSenders", "outlookSenders", "lastResults", "gmailToken", "gmailRefreshToken", "gmailEmail"],
+            ["outlookToken", "outlookRefreshToken", "outlookEmail", "lastProvider", "gmailSenders", "outlookSenders", "lastResults"],
             (stored) => {
                 const lastProvider = stored.lastProvider as Provider | undefined;
                 let hasGmail = false;
                 let hasOutlook = false;
 
                 // Restore results from previous session so they survive popup close
-                if (Array.isArray(stored.lastResults) && stored.lastResults.length > 0) {
+                if ((supportsGmail || lastProvider === "outlook") && Array.isArray(stored.lastResults) && stored.lastResults.length > 0) {
                     setResults(stored.lastResults as UnsubscribeResult[]);
                     setHasScanned(true);
                 }
@@ -138,7 +139,7 @@ function App() {
                     setLoading(false);
                 };
 
-                if (typeof chrome.identity.getAuthToken === "function") {
+                if (supportsGmail) {
                     // Chrome path: check chrome.identity for a cached Google session
                     chrome.identity.getAuthToken({ interactive: false }, (result) => {
                         const accessToken = typeof result === "string" ? result : result?.token;
@@ -151,10 +152,6 @@ function App() {
                             finalizeWithoutGmail();
                         }
                     });
-                } else if (stored.gmailToken && stored.gmailEmail && stored.gmailRefreshToken) {
-                    // Firefox/Zen path: trust stored tokens. If the access token is expired,
-                    // the first 401 from any API call triggers a refresh via gmailFetch.
-                    finalizeGmail(stored.gmailToken as string, stored.gmailEmail as string);
                 } else {
                     finalizeWithoutGmail();
                 }
@@ -191,63 +188,32 @@ function App() {
     const handleSignInGoogle = () => {
         setLoading(true);
 
-        if (typeof chrome.identity.getAuthToken === "function") {
-            // Chrome path: native getAuthToken flow, unchanged from 1.0.1
-            chrome.identity.getAuthToken({ interactive: true }, (result) => {
-                const accessToken = typeof result === "string" ? result : result?.token;
+        chrome.identity.getAuthToken({ interactive: true }, (result) => {
+            const accessToken = typeof result === "string" ? result : result?.token;
 
-                if (chrome.runtime.lastError || !accessToken) {
-                    console.error("Error obtaining token:", chrome.runtime.lastError);
-                    setLoading(false);
-                    return;
-                }
+            if (chrome.runtime.lastError || !accessToken) {
+                console.error("Error obtaining token:", chrome.runtime.lastError);
+                setLoading(false);
+                return;
+            }
 
-                fetchGmailEmail(accessToken)
-                    .then((userEmail) => {
-                        if (userEmail) {
-                            setGmailToken(accessToken);
-                            setGmailEmail(userEmail);
-                            setActiveProvider("gmail");
-                            chrome.storage.local.set({ lastProvider: "gmail" });
-                            chrome.storage.local.get("gmailSenders", (data) => {
-                                if (isValidSenderCache(data.gmailSenders)) {
-                                    setSenders(data.gmailSenders);
-                                }
-                            });
-                        }
-                    })
-                    .catch((err) => console.error("Failed to fetch user info:", err))
-                    .finally(() => setLoading(false));
-            });
-        } else {
-            // Firefox/Zen path: PKCE flow runs in the service worker (same pattern as Outlook sign-in).
-            // The popup would close mid-auth if launchWebAuthFlow ran here directly.
-            setToast("Google sign-in opened...");
-            chrome.runtime.sendMessage({ type: "GMAIL_SIGN_IN" }, (response) => {
-                if (!response?.success) {
-                    if (response?.error) console.error("Gmail sign-in failed:", response.error);
-                    setLoading(false);
-                    return;
-                }
-
-                chrome.storage.local.get(["gmailToken"], (stored) => {
-                    if (!stored.gmailToken) {
-                        setLoading(false);
-                        return;
+            fetchGmailEmail(accessToken)
+                .then((userEmail) => {
+                    if (userEmail) {
+                        setGmailToken(accessToken);
+                        setGmailEmail(userEmail);
+                        setActiveProvider("gmail");
+                        chrome.storage.local.set({ lastProvider: "gmail" });
+                        chrome.storage.local.get("gmailSenders", (data) => {
+                            if (isValidSenderCache(data.gmailSenders)) {
+                                setSenders(data.gmailSenders);
+                            }
+                        });
                     }
-                    setGmailToken(stored.gmailToken as string);
-                    setGmailEmail(response.email);
-                    setActiveProvider("gmail");
-                    chrome.storage.local.set({ lastProvider: "gmail" });
-                    chrome.storage.local.get("gmailSenders", (data) => {
-                        if (isValidSenderCache(data.gmailSenders)) {
-                            setSenders(data.gmailSenders);
-                        }
-                    });
-                    setLoading(false);
-                });
-            });
-        }
+                })
+                .catch((err) => console.error("Failed to fetch user info:", err))
+                .finally(() => setLoading(false));
+        });
     };
 
     const handleSignInOutlook = () => {
@@ -297,9 +263,7 @@ function App() {
             }
             setGmailToken(null);
             setGmailEmail(null);
-            // gmailToken/gmailRefreshToken/gmailEmail only exist on Firefox/Zen,
-            // but removing missing keys is a no-op so this is safe on both browsers
-            chrome.storage.local.remove(["gmailSenders", "gmailToken", "gmailRefreshToken", "gmailEmail"]);
+            chrome.storage.local.remove("gmailSenders");
         } else if (activeProvider === "outlook") {
             setOutlookToken(null);
             setOutlookEmail(null);
@@ -511,18 +475,22 @@ function App() {
 
                 {/* Sign-in buttons */}
                 <div className="px-6 pt-6 pb-6 space-y-3">
-                    <button
-                        onClick={handleSignInGoogle}
-                        className="w-full bg-white border-2 border-gray-200 text-gray-700 py-3 px-4 rounded-xl hover:border-violet-400 hover:shadow-md font-medium flex items-center justify-center gap-3 transition-all"
-                    >
-                        <svg viewBox="0 0 24 24" className="w-5 h-5 flex-shrink-0">
-                            <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1Z" />
-                            <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23Z" />
-                            <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18A11.96 11.96 0 0 0 1 12c0 1.94.46 3.77 1.18 5.07l3.66-2.84V14.09Z" />
-                            <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53Z" />
-                        </svg>
-                        Sign in with Google
-                    </button>
+                    {supportsGmail ? (
+                        <button
+                            onClick={handleSignInGoogle}
+                            className="w-full bg-white border-2 border-gray-200 text-gray-700 py-3 px-4 rounded-xl hover:border-violet-400 hover:shadow-md font-medium flex items-center justify-center gap-3 transition-all"
+                        >
+                            <svg viewBox="0 0 24 24" className="w-5 h-5 flex-shrink-0">
+                                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1Z" />
+                                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23Z" />
+                                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18A11.96 11.96 0 0 0 1 12c0 1.94.46 3.77 1.18 5.07l3.66-2.84V14.09Z" />
+                                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53Z" />
+                            </svg>
+                            Sign in with Google
+                        </button>
+                    ) : (
+                        <p className="text-sm text-gray-600">Gmail is temporarily unavailable in this browser.</p>
+                    )}
                     <button
                         onClick={handleSignInOutlook}
                         className="w-full bg-white border-2 border-gray-200 text-gray-700 py-3 px-4 rounded-xl hover:border-violet-400 hover:shadow-md font-medium flex items-center justify-center gap-3 transition-all"
@@ -620,7 +588,7 @@ function App() {
                             Outlook
                         </button>
                     )}
-                    {!gmailEmail && (
+                    {supportsGmail && !gmailEmail && (
                         <button
                             onClick={handleSignInGoogle}
                             className="text-xs px-3 py-1 rounded-full bg-white text-gray-400 border border-dashed border-gray-300 hover:border-violet-300 transition-colors"
